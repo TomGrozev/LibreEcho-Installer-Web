@@ -12,7 +12,15 @@
 // names a board owns. Missing or contradictory metadata throws; it never
 // guesses.
 
-import { PROFILES, normalBundleMembers, recoveryBundleMembers, targetHardwareAccepted } from "./profiles.js";
+import {
+  PROFILES,
+  isCliOnlyInstaller,
+  normalBundleMembers,
+  recoveryBundleMembers,
+  requiresConvertedFastboot,
+  targetHardwareAccepted,
+  webInstallerRefusal,
+} from "./profiles.js";
 
 export const COMBINED_SCHEMA = "libreecho-combined-release-v1";
 
@@ -41,12 +49,13 @@ const PROFILE_BY_BOARD = new Map(PROFILES.map((profile) => [profile.board, profi
 /**
  * The boards the browser installer can fetch.
  *
- * A board whose descriptor has not passed hardware acceptance is not offered,
- * so it never appears in the device chooser. Resolving its profile still works
- * (an operator may plug one in and needs the refusal to name it).
+ * A board whose descriptor has not passed hardware acceptance, or that only the
+ * command-line installer may install, is not offered, so it never appears in the
+ * device chooser. Resolving its profile still works (an operator may plug one in
+ * and needs the refusal to name it and point at the CLI).
  */
 export function installableBoards() {
-  return PROFILES.filter(targetHardwareAccepted).map((profile) => ({
+  return PROFILES.filter((profile) => targetHardwareAccepted(profile) && !isCliOnlyInstaller(profile)).map((profile) => ({
     board: profile.board,
     product: profile.product,
     marketing: profile.marketing,
@@ -57,7 +66,7 @@ export function installableBoards() {
 
 /** True when this target may be downloaded and installed by this page. */
 export function isTargetAccepted(target) {
-  return target?.hardwareAccepted === true;
+  return target?.hardwareAccepted === true && target?.cliOnly !== true;
 }
 
 /** The refusal for a board that exists but has not been hardware-accepted. */
@@ -93,7 +102,7 @@ export function releaseDeclaresTargets(release) {
  */
 export function offeredBoards(release) {
   return releaseDeclaresTargets(release)
-    ? PROFILES.filter(profile => targetHardwareAccepted(profile)
+    ? PROFILES.filter(profile => targetHardwareAccepted(profile) && !isCliOnlyInstaller(profile)
         && release.assets.some(asset => asset.name === `libreecho-${release.tag}-${profile.slug}-TWRPINSTALL-SHA256SUMS`)).map(profile => profile.board)
     : ["radar_puffin"];
 }
@@ -148,6 +157,7 @@ export function parseTargetsJson(text) {
       product: profile.product,
       profileId: profile.id,
       hardwareAccepted: targetHardwareAccepted(profile) && entry.hardware_accepted !== false,
+      cliOnly: isCliOnlyInstaller(profile),
       descriptorSha256: typeof entry.target_descriptor_sha256 === "string" ? entry.target_descriptor_sha256 : null,
       legacy: false,
     };
@@ -185,6 +195,7 @@ export function targetsForRelease({ tag, targetsJson = null } = {}) {
     product: radar.product,
     profileId: radar.id,
     hardwareAccepted: targetHardwareAccepted(radar),
+    cliOnly: isCliOnlyInstaller(radar),
     descriptorSha256: null,
     legacy: true,
     stable: isStableReleaseTag(tag),
@@ -195,6 +206,10 @@ export function targetsForRelease({ tag, targetsJson = null } = {}) {
 export function targetForBoard({ tag, board, targetsJson = null } = {}) {
   const profile = profileForBoard(board);
   if (!profile) throw new Error(`unknown install target: ${board ?? "(none)"}`);
+  // A CLI-only route is permanent, so it is named before the acceptance gate:
+  // acceptance never makes this page able to take the required backup.
+  const refusal = webInstallerRefusal(profile);
+  if (refusal) throw new Error(refusal);
   // Named explicitly so a forced selection (a hand-set board, a crafted link)
   // reports the acceptance gate rather than a misleading "no build" message.
   if (!targetHardwareAccepted(profile)) throw new Error(hardwareAcceptanceError(profile));
@@ -325,6 +340,29 @@ export function parseBundleManifest(text, target) {
   }
   if ((!target.legacy && (products.length !== 1 || products[0] !== target.product)) || (products.length && !products.includes(target.product))) {
     throw new Error(`the bundle manifest is for ${products.join("/")}, not a ${target.product} device`);
+  }
+  // A converted target's bundle must agree with the installer contract before
+  // any bytes are staged. The identity gate checks the device; this checks the
+  // build, so a mislabelled bundle cannot pair a correct device with the wrong
+  // geometry or boot-chain generation.
+  const profile = profileForBoard(target.board);
+  if (requiresConvertedFastboot(profile)) {
+    const contractFields = [
+      ["soc", profile.socId, true],
+      ["userdata_sectors", String(profile.userdataContractSectors[0]), true],
+      ["hw_profile", profile.hwProfile, false],
+      ["architecture", profile.otaPlan.architecture, false],
+      ["image_profile", profile.otaPlan.imageProfile, false],
+    ];
+    for (const [key, expected, required] of contractFields) {
+      const present = Object.hasOwn(fields, key);
+      if (!present && required) {
+        throw new Error(`the ${profile.board} bundle manifest does not declare ${key}`);
+      }
+      if (present && String(fields[key]).trim().toLowerCase() !== String(expected).toLowerCase()) {
+        throw new Error(`the bundle manifest ${key} ${fields[key]} does not match the ${profile.board} installer contract (${expected})`);
+      }
+    }
   }
   return { fields, staging, transfers, protocol, transferBytesTotal, legacy: false, matches: true };
 }
