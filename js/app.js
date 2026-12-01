@@ -19,7 +19,7 @@ import {
 } from "./release.js";
 import { STAGES, StageError, RecoveryStopped, RecoverySerialMismatch, InstalledLibreEchoFound, probeInstalledLibreEcho, MANUAL_RECOVERY_STEPS, createMutex, validateRecoverySession, readFastbootIdentity, assessIdentity, submitUnlockPayload, readKaeruHeader, verifyKaeruChain, rebootAndWait, RECOVERY_TIMEOUT_MS, RECOVERY_POLL_INTERVAL_MS } from "./stages.js";
 import { DIRECT_PROTOCOL, DIRECT_INCOMING_DIR, prepareDirectInstall, pushDirectControl, pushDirectPayloads, runDirectPhase, inspectDirectTransaction } from "./direct-install.js";
-import { payloadForProfile, isBuildDescription, targetHardwareAccepted } from "./profiles.js";
+import { payloadForProfile, isBuildDescription, supportedProductNames, targetHardwareAccepted } from "./profiles.js";
 import {
   installableBoards,
   profileForBoard,
@@ -1854,7 +1854,7 @@ export async function probeRecoveryEntry({ client, terminal } = {}) {
   const profile = recoveryProfileForBoard(device);
   if (!profile) {
     throw new StageError("recovery",
-      `recovery board ${device || "(empty)"} is not a LibreEcho target (only RADAR and BISCUIT are); refusing to continue`);
+      `recovery board ${device || "(empty)"} is not a LibreEcho target (only ${supportedProductNames()}); refusing to continue`);
   }
   // Both reads are required. readKaeruHeader pins expdb's geometry and returns
   // the 16-byte header every later write compares against; verifyKaeruChain is

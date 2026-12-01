@@ -27,6 +27,11 @@ export function targetHardwareAccepted(profile) {
   return profile?.hardwareAccepted === true;
 }
 
+/** The fastboot products this installer recognises, for refusal messages. */
+export function supportedProductNames() {
+  return PROFILES.map((profile) => profile.product).join(", ");
+}
+
 export const PROFILES = [
   {
     id: "radar",
